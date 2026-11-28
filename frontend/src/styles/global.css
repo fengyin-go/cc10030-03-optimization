@@ -70,3 +70,10 @@ body { margin: 0; background: #f6f8fb; color: #1f2937; }
 .analysis-chart { display: flex; align-items: flex-end; gap: 8px; height: 160px; padding: 12px 0; }
 .analysis-bar { flex: 1; border-radius: 4px 4px 0 0; background: var(--brand); min-width: 24px; position: relative; transition: height 0.4s; }
 .analysis-bar span { position: absolute; bottom: -20px; left: 50%; transform: translateX(-50%); font-size: 10px; color: var(--muted); white-space: nowrap; }
+/* 已签发原件核对 */
+.issue-board { background: #fff; border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; margin-bottom: 12px; }
+.issue-head { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
+.issue-total { color: var(--brand); font-size: 13px; }
+.issue-message { font-size: 13px; margin: 8px 0; }
+.issue-next { font-size: 13px; color: #1f2937; margin: 8px 0 0; }
+.issue-guard { font-size: 12px; color: var(--muted); margin: 4px 0 12px; }

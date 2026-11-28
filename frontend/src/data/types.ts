@@ -18,6 +18,8 @@ export type ModuleMeta = {
   actions: string[]
   actionTargets: Record<string, string>
   metrics: string[]
+  /** 登记时可不填的字段：由后续动作生成或按货票顺序推导。 */
+  optionalFields?: string[]
 }
 
 export type PageResult = {

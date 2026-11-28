@@ -14,6 +14,9 @@ class Store:
         self._tables: dict[str, list[dict[str, Any]]] = {
             name: [dict(row) for row in rows] for name, rows in SEED_ROWS.items()
         }
+        # 补卸凭据与交接记录没有静态样例，从空表开始按业务动作生成
+        self._tables.setdefault("discharge_voucher", [])
+        self._tables.setdefault("handover_log", [])
 
     def module_names(self) -> list[str]:
         return sorted(self._tables)
@@ -47,3 +50,8 @@ class Store:
 
 
 store = Store()
+
+# 演示场景依赖上面的 store 实例，必须在绑定之后再执行；导入本模块即生效。
+from app.demo import seed_demo_scenario  # noqa: E402
+
+seed_demo_scenario()

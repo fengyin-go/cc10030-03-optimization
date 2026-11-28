@@ -6,10 +6,11 @@ import io
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 
 from app.schemas import ActionPayload, ActionResult, EntryPayload, PageResult
 from app.services import service_for
+from app.services.manifest_issue import csv_etag, original_csv_bytes, resolve_range
 
 router = APIRouter(prefix="/api", tags=["业务资源"])
 
@@ -19,6 +20,68 @@ def require_service(module: str):
     if service is None:
         raise HTTPException(status_code=404, detail=f"未知业务模块：{module}")
     return service
+
+
+def build_csv(service, items: list[dict[str, Any]]) -> bytes:
+    output = io.StringIO()
+    output.write("﻿")
+    writer = csv.writer(output, lineterminator="\n")
+    writer.writerow(["id", *service.LIST_FIELDS, "status"])
+    for item in items:
+        values = [item.get("id"), *(item.get(field, "") for field in service.LIST_FIELDS),
+                  item.get("status", "")]
+        writer.writerow([
+            "'" + str(value) if str(value or "").startswith(("=", "+", "-", "@")) else value
+            for value in values
+        ])
+    return output.getvalue().encode("utf-8")
+
+
+def csv_response(data: bytes, filename: str, request: Request) -> Response:
+    """导出统一走字节快照：支持 Range 续传和 ETag 校验。
+
+    下载中断后重新请求同一地址，续传片段拼起来与第一次完整下载逐字节一致；
+    原件导出也复用这套逻辑，保证多次导出内容不变。
+    """
+    etag = csv_etag(data)
+    size = len(data)
+    headers = {
+        "Content-Disposition": f'attachment; filename="{filename}"',
+        "Accept-Ranges": "bytes",
+        "ETag": etag,
+        "Cache-Control": "no-store",
+    }
+
+    if_range = request.headers.get("if-range")
+    range_header = request.headers.get("range")
+    if if_range and if_range.strip() != etag:
+        range_header = None
+
+    span = resolve_range(range_header, size)
+    if span == "invalid":
+        return Response(
+            status_code=416,
+            headers={**headers, "Content-Range": f"bytes */{size}"},
+            media_type="text/csv; charset=utf-8",
+        )
+    if span is None:
+        return Response(
+            content=data,
+            media_type="text/csv; charset=utf-8",
+            headers={**headers, "Content-Length": str(size)},
+        )
+
+    start, end = span
+    return Response(
+        content=data[start:end + 1],
+        status_code=206,
+        media_type="text/csv; charset=utf-8",
+        headers={
+            **headers,
+            "Content-Range": f"bytes {start}-{end}/{size}",
+            "Content-Length": str(end - start + 1),
+        },
+    )
 
 
 @router.get("/{module}", response_model=PageResult[dict])
@@ -47,7 +110,7 @@ def export_entries(
     request: Request,
     keyword: str | None = Query(default=None),
     status: str | None = Query(default=None),
-) -> StreamingResponse:
+) -> Response:
     service = require_service(module)
     filters = {
         key: value.strip()
@@ -56,21 +119,27 @@ def export_entries(
     }
     items, _ = service.list_entries(
         filters=filters, keyword=keyword, status=status, page=1, size=1_000_000)
-    output = io.StringIO()
-    output.write("\ufeff")
-    writer = csv.writer(output, lineterminator="\n")
-    writer.writerow(["id", *service.LIST_FIELDS, "status"])
-    for item in items:
-        values = [item.get("id"), *(item.get(field, "") for field in service.LIST_FIELDS),
-                  item.get("status", "")]
-        writer.writerow([
-            "'" + str(value) if str(value or "").startswith(("=", "+", "-", "@")) else value
-            for value in values
-        ])
-    return StreamingResponse(
-        iter([output.getvalue()]), media_type="text/csv; charset=utf-8",
-        headers={"Content-Disposition": f'attachment; filename="{module}.csv"'},
-    )
+    return csv_response(build_csv(service, items), f"{module}.csv", request)
+
+
+@router.get("/manifest/issue/{issue_no}")
+def manifest_issue_board(issue_no: str) -> dict[str, Any]:
+    """按签发号核对原件：哪些货票已可交付、哪些还在等理货回执。"""
+    service = require_service("manifest")
+    board = service.issue_board(issue_no)
+    if board is None:
+        raise HTTPException(status_code=404, detail=f"签发号 {issue_no} 不存在或不是已签发原件")
+    return board
+
+
+@router.get("/manifest/issue/{issue_no}/original")
+def manifest_original(issue_no: str, request: Request) -> Response:
+    """下载已签发原件；内容取自签发快照，支持断点续传。"""
+    data = original_csv_bytes(issue_no)
+    if data is None:
+        raise HTTPException(status_code=404, detail=f"签发号 {issue_no} 不存在或不是已签发原件")
+    safe_name = "".join(ch for ch in issue_no if ch.isalnum() or ch in "-_") or "manifest"
+    return csv_response(data, f"{safe_name}-original.csv", request)
 
 
 @router.get("/{module}/{entry_id}", response_model=dict)
@@ -94,5 +163,5 @@ def create_entry(module: str, payload: EntryPayload) -> ActionResult:
 @router.post("/{module}/{entry_id}/actions", response_model=ActionResult)
 def run_action(module: str, entry_id: int, payload: ActionPayload) -> ActionResult:
     service = require_service(module)
-    entry, message = service.run_action(entry_id, payload.action.strip())
+    entry, message = service.run_action(entry_id, payload.action.strip(), payload.remark)
     return ActionResult(ok=entry is not None, message=message, entry=entry)
